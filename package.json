@@ -4,6 +4,7 @@
 	"private": true,
 	"scripts": {
 		"build:ui": "node scripts/build-ui.mjs",
+		"pretest": "npm run build:ui",
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev",
 		"format": "oxfmt --write .",
