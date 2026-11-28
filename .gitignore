@@ -170,3 +170,6 @@ dist
 
 .dev.vars
 .wrangler/
+
+# Built from web/ with npm run build:ui
+src/generated/

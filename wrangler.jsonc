@@ -8,6 +8,11 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2026-07-02",
 	"compatibility_flags": ["nodejs_compat"],
+	"build": {
+		"command": "npm run build:ui",
+		"watch_dir": ["web", "src/search.ts", "scripts/build-ui.mjs"],
+	},
+	"rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
 	// Enable PR previews; this Worker has no preview-specific bindings or variables.
 	"previews": {},
 	"observability": {

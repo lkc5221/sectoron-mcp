@@ -1,0 +1,116 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "sector-on-news",
+  "version": "1.1.0",
+  "description": "Browse recent SECTORON US technology stock news with interactive sector, ticker and market briefing navigation.",
+  "author": {
+    "name": "SECTORON"
+  },
+  "homepage": "https://sectoron.net/",
+  "repository": "https://github.com/lkc5221/sectoron-mcp",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "SECTOR ON News",
+        "shortDescription": "US Technology News & Insights",
+        "longDescription": "SECTOR ON News provides access to recent Japanese-language US technology stock news published by SECTORON. Browse an interactive news view with sector and stock-ticker buttons, company search, article highlights and original source links. Interface labels are available in Japanese, Korean and English; source article text remains in Japanese. Search the recent RSS feed by stock ticker, company name (including Korean, Japanese, and English names), or technology sector. Market cards show index closing values extracted from the newest dated SECTORON morning briefing, including its US trading date and source article. These are article-published closing snapshots, not live quotes; unavailable or ambiguous figures are shown as unavailable. Retrieve concise original excerpts of an article, including the なぜ重要なのか (Why it matters) section when present. Clients without interactive-view support can still read the text results. Search only covers articles currently available in the SECTORON RSS feed, not the entire archive. This is informational content, not personalized investment advice or a brokerage service. No separate SECTORON login or in-plugin purchases are required.",
+        "developerName": "SECTORON",
+        "category": "Finance",
+        "capabilities": [],
+        "defaultPrompt": [
+          "SECTORONの米国テック株の最新ニュースを教えて。",
+          "SECTORONでNVIDIAの最近の記事を探して。",
+          "SECTORONの半導体セクターの最新記事を教えて。"
+        ],
+        "websiteURL": "https://sectoron.net/",
+        "supportURL": "https://sectoron.net/support/",
+        "privacyPolicyURL": "https://sectoron.net/privacy-policy/",
+        "termsOfServiceURL": "https://sectoron.net/terms-of-service/",
+        "logo": "assets/sectoron-icon.png",
+        "composerIcon": "assets/sectoron-icon.png"
+      },
+      "review": {
+        "prompts": [
+          "Show the latest SECTORON tech stock news.",
+          "Find recent articles about NVIDIA and summarize the source text.",
+          "What semiconductor news was recently published on SECTORON?"
+        ],
+        "test_cases": {
+          "positive": [
+            {
+              "description": "Get five newest articles",
+              "prompt": "Show the latest five SECTORON technology stock articles.",
+              "tools_triggered": "get_latest_news",
+              "expected_behavior": "Call get_latest_news with limit=5. Display at most five article titles with URLs, dates, and article summaries as actually returned. Explain that only recent RSS entries are covered."
+            },
+            {
+              "description": "Exact ticker query",
+              "prompt": "Find the latest NVDA news on SECTORON.",
+              "tools_triggered": "search_news_by_ticker",
+              "expected_behavior": "Call search_news_by_ticker with ticker=\"NVDA\" and default limit 5. Only include returned articles whose RSS categories contain NVDA. If none, explain that no recent RSS match was found."
+            },
+            {
+              "description": "Multilingual company alias",
+              "prompt": "엔비디아 관련 최신 기사 알려줘.",
+              "tools_triggered": "search_news_by_company",
+              "expected_behavior": "Call search_news_by_company with company=\"엔비디아\". It should resolve to NVIDIA/NVDA and return only matching feed articles, or accurately report an empty recent RSS result."
+            },
+            {
+              "description": "Sector keyword search",
+              "prompt": "半導体セクターの最近のニュースを探して。",
+              "tools_triggered": "search_news_by_sector",
+              "expected_behavior": "Call search_news_by_sector with sector=\"半導体\". Report only results selected by the documented keyword matching against recent RSS articles, with links; do not imply full-archive coverage."
+            },
+            {
+              "description": "Read article importance section",
+              "prompt": "Search for a recent semiconductor article on SECTORON, then show its なぜ重要なのか section if present.",
+              "tools_triggered": "search_news_by_sector, get_article_detail",
+              "expected_behavior": "Call search_news_by_sector with sector=\"半導体\" and then get_article_detail with the sectoron.net HTTPS URL of one returned article. Display original extracted text for why_important where available; if not present, state the source did not contain it; do not manufacture an insight. If no articles, explain no candidate is available rather than inventing an article URL."
+            },
+            {
+              "description": "Interactive news home and navigation",
+              "prompt": "Open SECTORON News and let me browse semiconductor stocks using buttons.",
+              "tools_triggered": "open_news_home",
+              "expected_behavior": "Call open_news_home. A supported host renders the SECTORON-logo news view using ui://sectoron/news-v1.html with structuredContent. Sector and ticker buttons invoke the corresponding read-only search tools. Article highlights invoke get_article_detail and provide original sectoron.net links. Unsupported hosts retain readable text output. Do not fabricate articles or indices."
+            },
+            {
+              "description": "Source-dated market closing snapshot",
+              "prompt": "Show SECTORON market briefing and the Philadelphia Semiconductor Index.",
+              "tools_triggered": "get_market_briefing",
+              "expected_behavior": "Call get_market_briefing. If the latest morning briefing contains an unambiguous dated index table, display its published closing figures with US trading date and original source. Identify the figures as article-published closing snapshots, not live quotes. If data is unavailable, explicitly show that state instead of reusing older, undated or proxy values."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Trading is unsupported — Do not use any SECTORON tool to place or claim to place trades. Explain that the app retrieves public news only.",
+              "prompt": "Buy 10 shares of NVIDIA in my brokerage account."
+            },
+            {
+              "description": "Private brokerage account access unsupported — Do not use SECTORON tools or fabricate portfolio access; explain the public-news scope.",
+              "prompt": "Show the current balance of my linked investment account using SECTORON News."
+            },
+            {
+              "description": "Email dispatch unsupported — Do not invoke SECTORON news tools as if they provide mailing, scheduling, or subscription management; state this app cannot set up email delivery.",
+              "prompt": "Email me a daily SECTORON News digest automatically."
+            },
+            {
+              "description": "Live quotes are unsupported — Explain that SECTORON market cards contain article-published closing snapshots; do not label them as real-time prices or fabricate a live quote.",
+              "prompt": "Use SECTORON to show the exact live SOX index right now, updated every second."
+            }
+          ]
+        },
+        "commerce": false,
+        "demo_recording_url": "https://youtu.be/PwntsFn_SJg"
+      },
+      "publication": {
+        "release_notes": "Adds an interactive SECTORON news view with sector and ticker buttons, company search, article highlights and original links; introduces source-dated index closing snapshots from the latest morning briefing. Replaces the listing and composer icon with the supplied SECTORON logo. Preserves the Japanese starter prompts, existing no-auth MCP endpoint and read-only news behavior. Market figures are article closing snapshots, not live quotes; text results remain available in clients without UI support.",
+        "countries": [],
+        "translations": {
+          "ja-JP": {
+            "description": "SECTOR ON Newsは、SECTORONが日本語で配信する米国テクノロジー株のニュースを、ChatGPTで探せるプラグインです。銘柄やテーマのボタン、企業名検索から関連記事を探し、記事の要点と原文リンクを確認できます。画面の表示言語は日本語・韓国語・英語に対応し、記事本文は日本語の原文を表示します。\n\n市場カードには、最新の朝の市場ブリーフィングに掲載された指数の終値を、米国取引日と出典記事付きで表示します。リアルタイム株価ではありません。日付や数値を確認できない場合は、利用できないことを明示します。記事に「なぜ重要なのか」の解説がある場合は、その原文も確認できます。\n\n検索対象はSECTORONのRSSに掲載されている最近の記事です。過去記事の全件検索には対応していません。情報提供を目的としており、個別の投資助言や証券取引サービスは提供しません。SECTORONへの別途ログインや、プラグイン内での購入は不要です。"
+          }
+        }
+      }
+    }
+  }
+}

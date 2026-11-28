@@ -1,7 +1,22 @@
 import { fetchSource, extractArticle } from "./article";
-import { McpServer } from "@modelcontextprotocol/server";
+import {
+	McpServer,
+	type CallToolResult,
+	type ToolAnnotations,
+	type JSONObject,
+} from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
+import { extractMarketSnapshot } from "./market";
+import newsAppHtml from "./generated/news-app.html";
+import {
+	NEWS_UI_URI,
+	NEWS_UI_MIME,
+	newsToolMeta,
+	newsResourceMeta,
+	newsOutputSchema,
+	detailOutputSchema,
+} from "./ui-contract";
 
 import {
 	COMPANIES,
@@ -143,8 +158,9 @@ async function searchRecentNews(
 	score?: (article: NewsArticle) => number,
 ) {
 	try {
+		const xml = predicate ? await fetchRSS() : null;
 		const articles = predicate
-			? parseRSS(await fetchRSS(), Number.POSITIVE_INFINITY)
+			? parseRSS(xml!, Number.POSITIVE_INFINITY)
 					.filter(predicate)
 					.sort(
 						(a, b) =>
@@ -165,6 +181,11 @@ async function searchRecentNews(
 							...metadata,
 							count: articles.length,
 							articles,
+							view: "search",
+							retrieved_at: new Date().toISOString(),
+							market_snapshot: xml
+								? extractMarketSnapshot(xml, new Date().toISOString())
+								: undefined,
 							message: articles.length
 								? undefined
 								: "No matching articles in recent RSS (최근 RSS 검색 결과 없음 / 最近のRSSに該当記事なし).",
@@ -194,14 +215,140 @@ async function searchRecentNews(
 	}
 }
 
-function createServer() {
+type NewsHandler = (input: unknown) => Promise<CallToolResult>;
+
+async function newsOverview(limit: number, view: "latest" | "home" | "market") {
+	const xml = await fetchRSS();
+	const all = parseRSS(xml, Number.POSITIVE_INFINITY);
+	const articles = (
+		view === "market"
+			? all.filter((article) =>
+					/\/us-market-(?:briefing|premarket)-\d{4}-\d{2}-\d{2}\/?$/.test(article.url),
+				)
+			: all
+	).slice(0, limit);
+	const retrievedAt = new Date().toISOString();
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: JSON.stringify(
+					{
+						source: "SECTORON",
+						site_guidance: SITE_GUIDANCE,
+						website: WEBSITE,
+						search_scope: SEARCH_SCOPE,
+						view,
+						count: articles.length,
+						articles,
+						retrieved_at: retrievedAt,
+						market_snapshot: extractMarketSnapshot(xml, retrievedAt),
+					},
+					null,
+					2,
+				),
+			},
+		],
+	};
+}
+
+function createServer(registry?: Map<string, NewsHandler>) {
 	const server = new McpServer({
 		name: "SECTORON News",
-		version: "1.3.0",
+		version: "1.4.0",
 	});
 
+	// Keep the original JSON text result for clients that cannot render MCP Apps.
+	// The same validated data powers the model, embedded UI and review page.
+	function registerTool<Input extends z.ZodType>(
+		name: string,
+		config: { description: string; annotations: ToolAnnotations; inputSchema: Input },
+		callback: (input: z.output<Input>) => Promise<CallToolResult>,
+	) {
+		const hasUI = name !== "test_rss_connection";
+		const outputSchema = name === "get_article_detail" ? detailOutputSchema : newsOutputSchema;
+		const run: NewsHandler = async (input) => {
+			try {
+				const result = await callback(config.inputSchema.parse(input));
+				if (!hasUI || result.isError) return result;
+				const text = result.content?.find((item) => item.type === "text");
+				if (!text || text.type !== "text")
+					throw new Error("News result is missing text content");
+				const data = outputSchema.parse(JSON.parse(text.text));
+				return { ...result, structuredContent: data as JSONObject };
+			} catch (error) {
+				return {
+					isError: true,
+					content: [
+						{
+							type: "text",
+							text:
+								error instanceof Error
+									? error.message
+									: "Unable to load SECTORON news.",
+						},
+					],
+				};
+			}
+		};
+		registry?.set(name, run);
+		const inputSchema: z.ZodType = config.inputSchema;
+		server.registerTool(
+			name,
+			{
+				...config,
+				inputSchema,
+				...(hasUI ? { outputSchema, _meta: newsToolMeta } : {}),
+			},
+			async (input) => run(input),
+		);
+	}
+
+	server.registerResource(
+		"sectoron-news",
+		NEWS_UI_URI,
+		{
+			title: "SECTOR ON News",
+			description:
+				"Browse recent SECTORON news with sector, ticker and market-briefing buttons.",
+			mimeType: NEWS_UI_MIME,
+		},
+		async () => ({
+			contents: [
+				{
+					uri: NEWS_UI_URI,
+					mimeType: NEWS_UI_MIME,
+					text: newsAppHtml,
+					_meta: newsResourceMeta,
+				},
+			],
+		}),
+	);
+
+	registerTool(
+		"open_news_home",
+		{
+			description:
+				"Open SECTOR ON News with mobile-friendly sector and ticker buttons, recent articles and source-dated market closing figures. Use when the user opens SECTORON or asks for its news menu. No live quote feed; recent RSS coverage only.",
+			annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+			inputSchema: z.object({}),
+		},
+		async () => newsOverview(5, "home"),
+	);
+
+	registerTool(
+		"get_market_briefing",
+		{
+			description:
+				"Read recent SECTORON market briefings with index closing figures extracted from the latest dated briefing. Values are article-based closing snapshots, NOT live quotes. Includes a navigable market card and original source links.",
+			annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+			inputSchema: z.object({ limit: z.number().int().min(1).max(10).default(5) }),
+		},
+		async ({ limit }) => newsOverview(limit, "market"),
+	);
+
 	// 최신 뉴스 조회
-	server.registerTool(
+	registerTool(
 		"get_latest_news",
 		{
 			description:
@@ -215,48 +362,10 @@ function createServer() {
 				limit: z.number().int().min(1).max(10).default(5),
 			}),
 		},
-		async ({ limit }) => {
-			try {
-				const xml = await fetchRSS();
-				const articles = parseRSS(xml, limit);
-
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: JSON.stringify(
-								{
-									source: "SECTORON",
-									site_guidance: SITE_GUIDANCE,
-									website: WEBSITE,
-									search_scope: SEARCH_SCOPE,
-									count: articles.length,
-									articles,
-								},
-								null,
-								2,
-							),
-						},
-					],
-				};
-			} catch (error) {
-				return {
-					isError: true,
-					content: [
-						{
-							type: "text" as const,
-							text:
-								error instanceof Error
-									? error.message
-									: "Failed to fetch SECTORON news.",
-						},
-					],
-				};
-			}
-		},
+		async ({ limit }) => newsOverview(limit, "latest"),
 	);
 	// 티커별 뉴스 검색
-	server.registerTool(
+	registerTool(
 		"search_news_by_ticker",
 		{
 			description:
@@ -307,6 +416,11 @@ function createServer() {
 									count: matches.length,
 									search_scope: SEARCH_SCOPE,
 									articles: matches,
+									view: "search",
+									market_snapshot: extractMarketSnapshot(
+										xml,
+										new Date().toISOString(),
+									),
 								},
 								null,
 								2,
@@ -332,7 +446,7 @@ function createServer() {
 	);
 
 	// Company names are resolved explicitly; unknown names never fall back to latest news.
-	server.registerTool(
+	registerTool(
 		"search_news_by_company",
 		{
 			description:
@@ -370,7 +484,7 @@ function createServer() {
 		},
 	);
 
-	server.registerTool(
+	registerTool(
 		"search_news_by_sector",
 		{
 			description:
@@ -407,9 +521,8 @@ function createServer() {
 		},
 	);
 
-
 	// Read-only daily digest preview. No subscriptions, storage, or outbound messages.
-	server.registerTool(
+	registerTool(
 		"preview_daily_topic_digest",
 		{
 			description:
@@ -439,10 +552,15 @@ function createServer() {
 					if (!sector) throw new Error(`Unsupported topic: ${topic}`);
 					return { topic, keywords: sector.keywords };
 				});
-				const articles = parseRSS(await fetchRSS(), Number.POSITIVE_INFINITY)
+				const xml = await fetchRSS();
+				const articles = parseRSS(xml, Number.POSITIVE_INFINITY)
 					.filter((article) => {
 						const published = Date.parse(article.published_at);
-						return Number.isFinite(published) && published <= now && published >= Date.parse(since);
+						return (
+							Number.isFinite(published) &&
+							published <= now &&
+							published >= Date.parse(since)
+						);
 					})
 					.map((article) => ({
 						...article,
@@ -457,45 +575,67 @@ function createServer() {
 				)
 					.filter((article) => !excluded.has(article.url))
 					.sort((a, b) => {
-						const score = (article: typeof a) => resolved.reduce(
-							(sum, { keywords }) => sum + sectorRelevance(article, keywords), 0,
+						const score = (article: typeof a) =>
+							resolved.reduce(
+								(sum, { keywords }) => sum + sectorRelevance(article, keywords),
+								0,
 							);
-						return score(b) - score(a) || Date.parse(b.published_at) - Date.parse(a.published_at);
+						return (
+							score(b) - score(a) ||
+							Date.parse(b.published_at) - Date.parse(a.published_at)
+						);
 					})
 					.slice(0, limit);
 				return {
-					content: [{
-						type: "text" as const,
-						text: JSON.stringify({
-							source: "SECTORON",
-							mode: "preview_only",
-							notification_sent: false,
-							subscription_created: false,
-							search_scope: SEARCH_SCOPE,
-							since,
-							until: new Date(now).toISOString(),
-							topics,
-							excluded_url_count: excluded.size,
-							count: unique.length,
-							articles: unique,
-							site_guidance: SITE_GUIDANCE,
-							note: "RSS feed only; older or missing feed items are not included. Topic matching is keyword-based.",
-						}, null, 2),
-					}],
+					content: [
+						{
+							type: "text" as const,
+							text: JSON.stringify(
+								{
+									source: "SECTORON",
+									mode: "preview_only",
+									notification_sent: false,
+									subscription_created: false,
+									search_scope: SEARCH_SCOPE,
+									since,
+									until: new Date(now).toISOString(),
+									topics,
+									query_arguments: { topics, hours, limit, exclude_urls },
+									excluded_url_count: excluded.size,
+									count: unique.length,
+									articles: unique,
+									view: "digest",
+									market_snapshot: extractMarketSnapshot(
+										xml,
+										new Date(now).toISOString(),
+									),
+									site_guidance: SITE_GUIDANCE,
+									note: "RSS feed only; older or missing feed items are not included. Topic matching is keyword-based.",
+								},
+								null,
+								2,
+							),
+						},
+					],
 				};
 			} catch (error) {
 				return {
 					isError: true,
-					content: [{
-						type: "text" as const,
-						text: error instanceof Error ? error.message : "Daily digest preview failed",
-					}],
+					content: [
+						{
+							type: "text" as const,
+							text:
+								error instanceof Error
+									? error.message
+									: "Daily digest preview failed",
+						},
+					],
 				};
 			}
 		},
 	);
 
-	server.registerTool(
+	registerTool(
 		"get_article_detail",
 		{
 			description:
@@ -549,7 +689,7 @@ function createServer() {
 	);
 
 	// RSS 연결 테스트
-	server.registerTool(
+	registerTool(
 		"test_rss_connection",
 		{
 			description: "Test SECTORON RSS feed accessibility.",
@@ -604,19 +744,122 @@ function createServer() {
 	return server;
 }
 
-const handler = createMcpHandler(createServer);
+const handler = createMcpHandler(() => createServer());
 
 const OPENAI_CHALLENGE_PATH = "/.well-known/openai-apps-challenge";
 const OPENAI_CHALLENGE_TOKEN = "pMnYvp_-nYUdBuxg1odhdLQByA62KQO9FolGnvBOypM";
 
+const webToolRequestSchema = z
+	.object({
+		name: z.enum([
+			"open_news_home",
+			"get_market_briefing",
+			"get_latest_news",
+			"search_news_by_ticker",
+			"search_news_by_company",
+			"search_news_by_sector",
+			"get_article_detail",
+			"preview_daily_topic_digest",
+		]),
+		arguments: z.record(z.string(), z.unknown()).default({}),
+	})
+	.strict();
+
+const apiHeaders = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
+
+function apiError(message: string, status: number, headers: Record<string, string> = {}) {
+	return Response.json(
+		{ isError: true, content: [{ type: "text", text: message }] },
+		{
+			status,
+			headers: { ...apiHeaders, ...headers },
+		},
+	);
+}
+
+async function webNewsRequest(request: Request): Promise<Response> {
+	if (request.method !== "POST")
+		return apiError("Use POST for news requests.", 405, { allow: "POST" });
+	const origin = request.headers.get("origin");
+	if (
+		(origin && origin !== new URL(request.url).origin) ||
+		request.headers.get("sec-fetch-site") === "cross-site"
+	) {
+		return apiError("Use the SECTORON news page to make this request.", 403);
+	}
+	if (request.headers.get("content-type")?.split(";")[0].trim() !== "application/json") {
+		return apiError("A JSON request is required.", 415);
+	}
+	const maxBytes = 8192;
+	if (Number(request.headers.get("content-length")) > maxBytes)
+		return apiError("Request is too large.", 413);
+	if (!request.body) return apiError("A request body is required.", 400);
+	const reader = request.body.getReader();
+	const decoder = new TextDecoder();
+	let body = "";
+	let bytes = 0;
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) break;
+			bytes += value.byteLength;
+			if (bytes > maxBytes) {
+				await reader.cancel();
+				return apiError("Request is too large.", 413);
+			}
+			body += decoder.decode(value, { stream: true });
+		}
+		body += decoder.decode();
+	} finally {
+		reader.releaseLock();
+	}
+	let input: z.infer<typeof webToolRequestSchema>;
+	try {
+		input = webToolRequestSchema.parse(JSON.parse(body));
+	} catch {
+		return apiError("Choose a supported news action with valid JSON arguments.", 400);
+	}
+	const registry = new Map<string, NewsHandler>();
+	const server = createServer(registry);
+	try {
+		const action = registry.get(input.name)!;
+		return Response.json(await action(input.arguments), { headers: apiHeaders });
+	} finally {
+		await server.close();
+	}
+}
+
 export default {
 	fetch(request: Request, env: Env, ctx: ExecutionContext) {
-		if (new URL(request.url).pathname === OPENAI_CHALLENGE_PATH) {
+		const pathname = new URL(request.url).pathname;
+		if (pathname === OPENAI_CHALLENGE_PATH) {
 			return new Response(OPENAI_CHALLENGE_TOKEN, {
 				status: 200,
-				headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+				headers: {
+					"content-type": "text/plain; charset=utf-8",
+					"cache-control": "no-store",
+				},
 			});
 		}
+		if (pathname === "/app" || pathname === "/app/") {
+			if (request.method !== "GET" && request.method !== "HEAD") {
+				return new Response("Method not allowed", {
+					status: 405,
+					headers: { allow: "GET, HEAD" },
+				});
+			}
+			return new Response(request.method === "HEAD" ? null : newsAppHtml, {
+				headers: {
+					"content-type": "text/html; charset=utf-8",
+					"cache-control": "public, max-age=300",
+					"x-content-type-options": "nosniff",
+					"referrer-policy": "strict-origin-when-cross-origin",
+					"content-security-policy":
+						"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+				},
+			});
+		}
+		if (pathname === "/api/news") return webNewsRequest(request);
 		return handler(request, env, ctx);
 	},
 } satisfies ExportedHandler<Env>;
