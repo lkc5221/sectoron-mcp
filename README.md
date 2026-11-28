@@ -128,3 +128,54 @@ validated **before** following it, with at most three redirects. Other domains,
 including external source links inside articles, are never fetched. HTML parsing
 does not execute scripts or fetch embedded resources. Public-access errors are
 returned without bypassing authentication, anti-bot or Xserver security controls.
+
+
+## v1.4 interactive news view
+
+News tools now return both the existing JSON text and a validated
+`structuredContent` object. MCP Apps clients can render
+`ui://sectoron/news-v1.html` (`text/html;profile=mcp-app`). The embedded view uses
+the official MCP Apps SDK; it also supports the ChatGPT `window.openai` bridge.
+Clients without UI support can continue reading the JSON/text results.
+
+- `open_news_home({})` opens recent news, sector and ticker navigation.
+- `get_market_briefing({limit: 5})` finds recent market briefings.
+- Sector buttons use the three supported sectors in `src/search.ts`.
+- Semiconductor shortcuts: NVDA, AMD, ALAB, AVGO, MU, TSM, KLAC, ASML.
+- Company/ticker search, five or up to ten results, extracted article sections,
+  original source links and return-to-results share the existing read-only tools.
+- UI labels support Japanese, Korean and English. Article excerpts remain in
+  their original Japanese. Dates displayed beside articles use JST.
+- The exact supplied SECTORON logo is bundled locally; no third-party image or
+  script services are needed.
+
+Market figures are **closing values published in the newest SECTORON morning
+briefing**, not a live exchange quote feed. `src/market.ts` requires a dated,
+recognizable index table and includes its US trading date, original source link,
+publication time and retrieval time. If the newest briefing cannot be parsed
+unambiguously, the view shows that data is unavailable; it never substitutes
+older values, ETFs or invented figures. A briefing may contain fewer indices.
+
+The same interface can be reviewed at `/app` (`?locale=ko`, `ja` or `en`). Its
+same-origin `POST /api/news` endpoint accepts `{name, arguments}` only for the
+read-only news actions, with JSON input validation and an 8 KiB request limit.
+Embedded MCP views call the host tool bridge instead of this HTTP fallback.
+
+Build and verify:
+
+```sh
+npm ci
+npm test
+npm run type-check
+npx wrangler deploy --dry-run --outdir /tmp/sectoron-build
+npm run dev
+node scripts/check-mcp.mjs http://127.0.0.1:8787/mcp
+```
+
+Wrangler automatically runs `npm run build:ui`; generated HTML is not committed.
+The runtime check reads the actual RSS feed and one article, and verifies the MCP
+resource, output schemas and empty-result behavior. The optional browser smoke
+script in `tests/ui-browser-smoke.cjs` additionally needs Playwright/Chromium.
+Changing the public plugin directory icon requires the matching plugin release
+package and an authorized session in the OpenAI plugin management portal; a
+Worker deployment updates the service and embedded UI only.

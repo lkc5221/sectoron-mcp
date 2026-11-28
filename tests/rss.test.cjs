@@ -6,6 +6,17 @@ const ts = require("typescript");
 
 function harness() {
 	const tools = new Map();
+	const resources = new Map();
+	const lifecycle = { created: 0, closed: 0 };
+	const now = Date.parse("2026-11-28T01:00:00Z");
+	class TestDate extends Date {
+		constructor(...args) {
+			super(...(args.length ? args : [now]));
+		}
+		static now() {
+			return now;
+		}
+	}
 	const transpile = (source) =>
 		ts.transpileModule(source, {
 			compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -14,6 +25,11 @@ function harness() {
 	vm.runInNewContext(transpile(fs.readFileSync("src/search.ts", "utf8")), {
 		exports: searchModule.exports,
 	});
+	const marketModule = { exports: {}, require, URL, Intl, Date: TestDate };
+	vm.runInNewContext(transpile(fs.readFileSync("src/market.ts", "utf8")), marketModule);
+	const uiContract = { exports: {}, require };
+	vm.runInNewContext(transpile(fs.readFileSync("src/ui-contract.ts", "utf8")), uiContract);
+	const appHtml = fs.readFileSync("src/generated/news-app.html", "utf8");
 	const item = (id, title, summary, tags, date = "Fri, 30 Oct 2026 00:00:00 GMT") =>
 		`<item><title>${title}</title><description><![CDATA[${summary}]]></description><link>https://example.com/${id}</link><guid>https://example.com/?p=${id}</guid><pubDate>${date}</pubDate>${tags.map((tag) => `<category domain="ticker"><![CDATA[${tag}]]></category>`).join("")}</item>`;
 	const fixture = `<rss><channel>${[
@@ -33,6 +49,18 @@ function harness() {
 	const context = {
 		exports: {},
 		Error,
+		Date: TestDate,
+		URL,
+		Request,
+		Response,
+		Headers,
+		AbortController,
+		TextDecoder,
+		TextEncoder,
+		Uint8Array,
+		ReadableStream,
+		setTimeout,
+		clearTimeout,
 		fetch: async (url) => {
 			assert.equal(url, "https://sectoron.net/feed/");
 			return new Response(fixture, { headers: { "content-type": "application/rss+xml" } });
@@ -40,15 +68,25 @@ function harness() {
 		require: (name) => {
 			if (name === "./article") return articleContext.exports;
 			if (name === "./search") return searchModule.exports;
+			if (name === "./market") return marketModule.exports;
+			if (name === "./ui-contract") return uiContract.exports;
+			if (name === "./generated/news-app.html") return { __esModule: true, default: appHtml };
 			if (name === "zod") return require("zod");
 			if (name === "@modelcontextprotocol/server")
 				return {
 					McpServer: class {
 						constructor(info) {
-							assert.equal(info.version, "1.3.0");
+							assert.equal(info.version, "1.4.0");
+							lifecycle.created++;
 						}
 						registerTool(name, options, callback) {
 							tools.set(name, { options, callback });
+						}
+						registerResource(name, uri, options, callback) {
+							resources.set(uri, { name, uri, options, callback });
+						}
+						async close() {
+							lifecycle.closed++;
 						}
 					},
 				};
@@ -56,7 +94,7 @@ function harness() {
 				return {
 					createMcpHandler: (factory) => {
 						factory();
-						return () => {};
+						return () => new Response("MCP handler reached");
 					},
 				};
 			throw new Error(`Unexpected import: ${name}`);
@@ -84,6 +122,17 @@ function harness() {
 		call,
 		context,
 		tools,
+		resources,
+		lifecycle,
+		appHtml,
+		uiContract: uiContract.exports,
+		worker: context.exports.default,
+		request: async (path, init) =>
+			context.exports.default.fetch(
+				new Request(`https://sectoron-mcp.example${path}`, init),
+				{},
+				{ waitUntil() {} },
+			),
 		search: searchModule.exports,
 		article: articleContext.exports,
 		articleContext,
@@ -416,4 +465,396 @@ test("article HTML type and missing body fail explicitly; RSS diagnostic preserv
 	const { data } = await h.call("test_rss_connection", {});
 	assert.equal(data.status, 403);
 	assert.equal(data.ok, false);
+});
+
+test("news UI tools preserve their JSON text fallback and return validated structured content", async () => {
+	const h = harness();
+	for (const [name, args] of [
+		["open_news_home", {}],
+		["get_market_briefing", {}],
+		["get_latest_news", { limit: 2 }],
+		["search_news_by_ticker", { ticker: "NVDA" }],
+		["search_news_by_company", { company: "Google" }],
+		["search_news_by_sector", { sector: "반도체" }],
+		["search_news_by_sector", { sector: "Unknown" }],
+		["preview_daily_topic_digest", {}],
+	]) {
+		const { raw, data } = await h.call(name, args);
+		assert.notEqual(raw.isError, true, name);
+		assert.deepEqual(JSON.parse(JSON.stringify(raw.structuredContent)), data, name);
+		assert.equal(
+			h.tools.get(name).options.outputSchema.safeParse(raw.structuredContent).success,
+			true,
+			name,
+		);
+	}
+	const html = fs.readFileSync("tests/fixtures/sectoron-article.html", "utf8");
+	h.context.fetch = async () => new Response(html, { headers: { "content-type": "text/html" } });
+	const { raw, data } = await h.call("get_article_detail", {
+		url: "https://sectoron.net/article/",
+	});
+	assert.deepEqual(JSON.parse(JSON.stringify(raw.structuredContent)), data);
+	assert.equal(
+		h.tools.get("get_article_detail").options.outputSchema.safeParse(raw.structuredContent)
+			.success,
+		true,
+	);
+	assert.equal(h.tools.get("test_rss_connection").options.outputSchema, undefined);
+});
+
+test("every interactive tool references a registered self-contained MCP App resource", async () => {
+	const h = harness();
+	const uri = "ui://sectoron/news-v1.html";
+	const resource = h.resources.get(uri);
+	assert.ok(resource);
+	assert.equal(resource.options.mimeType, "text/html;profile=mcp-app");
+	const { contents } = await resource.callback(new URL(uri));
+	assert.equal(contents.length, 1);
+	assert.equal(contents[0].uri, uri);
+	assert.equal(contents[0].mimeType, "text/html;profile=mcp-app");
+	assert.equal(typeof contents[0].text, "string");
+	assert.equal(contents[0].text, h.appHtml);
+	assert.match(contents[0].text, /<!doctype html>/i);
+	assert.match(contents[0]._meta["openai/widgetDescription"], /not live quotes/);
+	assert.deepEqual(Array.from(contents[0]._meta.ui.csp.connectDomains), []);
+	for (const [name, { options }] of h.tools) {
+		assert.equal(options.annotations.readOnlyHint, true, name);
+		assert.equal(options.annotations.destructiveHint, false, name);
+		if (name === "test_rss_connection") {
+			assert.equal(options._meta, undefined);
+			continue;
+		}
+		assert.equal(options._meta.ui.resourceUri, uri, name);
+		assert.equal(options._meta["openai/outputTemplate"], uri, name);
+		assert.equal(options._meta["openai/widgetAccessible"], true, name);
+		assert.deepEqual(Array.from(options._meta.ui.visibility), ["model", "app"], name);
+	}
+});
+
+function uiMarketFeed() {
+	const quote =
+		"<figure><table><thead><tr><th>指数</th><th>終値</th><th>前営業日比</th></tr></thead><tbody><tr><td>S&amp;P 500</td><td>7,000.25</td><td>+1.00%</td></tr><tr><td>SOX</td><td>9,000.10</td><td>−2.00%</td></tr></tbody></table><figcaption>米国11月27日の現物終値。比較は米国11月25日終値。</figcaption></figure>";
+	const item = (slug, title, text, date, tags = []) =>
+		`<item><title>${title}</title><description><![CDATA[${text}]]></description><link>https://sectoron.net/${slug}/</link><pubDate>${date}</pubDate>${tags.map((tag) => `<category>${tag}</category>`).join("")}</item>`;
+	return `<rss><channel>${[
+		item(
+			"nvidia-chip-news",
+			"NVIDIA semiconductor launch",
+			"Original company news",
+			"Fri, 27 Nov 2026 23:30:00 +0000",
+			["NVDA"],
+		),
+		item(
+			"us-market-briefing-2026-11-28",
+			"米国市場ブリーフィング",
+			quote,
+			"Fri, 27 Nov 2026 23:00:00 +0000",
+		),
+		item(
+			"us-market-premarket-2026-11-27",
+			"開場前プレビュー",
+			"Futures overview",
+			"Fri, 27 Nov 2026 12:30:00 +0000",
+		),
+	].join("")}</channel></rss>`;
+}
+
+test("home and market views use one RSS response for linked article-close cards and scoped news", async () => {
+	const h = harness();
+	let fetches = 0;
+	h.context.fetch = async () => {
+		fetches++;
+		return new Response(uiMarketFeed(), { headers: { "content-type": "application/rss+xml" } });
+	};
+	const home = (await h.call("open_news_home", {})).data;
+	assert.equal(fetches, 1);
+	assert.equal(home.view, "home");
+	assert.equal(home.count, 3);
+	assert.equal(home.market_snapshot.status, "available");
+	assert.equal(home.market_snapshot.trade_date, "2026-11-27");
+	assert.equal(
+		home.market_snapshot.source_url,
+		"https://sectoron.net/us-market-briefing-2026-11-28/",
+	);
+	assert.equal(home.market_snapshot.indices.find((x) => x.symbol === "SOX").change_pct, -2);
+	assert.equal(home.market_snapshot.basis, "article_close");
+	assert.match(home.market_snapshot.source_attribution, /not a live quote/);
+	const market = (await h.call("get_market_briefing", {})).data;
+	assert.equal(fetches, 2);
+	assert.equal(market.view, "market");
+	assert.equal(market.count, 2);
+	assert.ok(
+		market.articles.every((article) => /\/us-market-(briefing|premarket)-/.test(article.url)),
+	);
+	assert.equal((await h.call("get_market_briefing", { limit: 1 })).data.count, 1);
+});
+
+test("a filtered search keeps its result limit while deriving market data from the same full RSS", async () => {
+	const h = harness();
+	let fetches = 0;
+	h.context.fetch = async () => {
+		fetches++;
+		return new Response(uiMarketFeed());
+	};
+	for (const [tool, args] of [
+		["search_news_by_ticker", { ticker: "NVDA", limit: 1 }],
+		["search_news_by_company", { company: "NVIDIA", limit: 1 }],
+		["search_news_by_sector", { sector: "반도체", limit: 1 }],
+	]) {
+		const before = fetches;
+		const { data } = await h.call(tool, args);
+		assert.equal(fetches - before, 1);
+		assert.equal(data.count, 1);
+		assert.equal(data.articles[0].url, "https://sectoron.net/nvidia-chip-news/");
+		assert.equal(data.market_snapshot.trade_date, "2026-11-27");
+		assert.equal(data.market_snapshot.indices.length, 2);
+	}
+});
+
+test("read-only digest preserves topic, time window, exclusion, deduplication and relevance semantics", async () => {
+	const h = harness();
+	const item = (slug, title, text, date) =>
+		`<item><title>${title}</title><description>${text}</description><link>https://sectoron.net/${slug}/</link><pubDate>${date}</pubDate></item>`;
+	const direct = item(
+		"direct",
+		"Semiconductor launch",
+		"Other",
+		"Fri, 27 Nov 2026 12:00:00 +0000",
+	);
+	h.context.fetch = async () =>
+		new Response(
+			`<rss><channel>${[
+				direct,
+				direct,
+				item(
+					"secondary",
+					"Market report",
+					"semiconductor",
+					"Fri, 27 Nov 2026 13:00:00 +0000",
+				),
+				item(
+					"excluded",
+					"AI data center expansion",
+					"Other",
+					"Fri, 27 Nov 2026 14:00:00 +0000",
+				),
+				item("old", "Semiconductor old news", "Other", "Thu, 26 Nov 2026 12:00:00 +0000"),
+				item(
+					"future",
+					"Semiconductor future news",
+					"Other",
+					"Sat, 28 Nov 2026 02:00:00 +0000",
+				),
+				item("unrelated", "Sports report", "Other", "Fri, 27 Nov 2026 14:30:00 +0000"),
+			].join("")}</channel></rss>`,
+		);
+	const { data } = await h.call("preview_daily_topic_digest", {
+		topics: ["semiconductors", "ai_datacenters"],
+		hours: 24,
+		exclude_urls: ["https://sectoron.net/excluded/"],
+	});
+	assert.equal(data.mode, "preview_only");
+	assert.equal(data.notification_sent, false);
+	assert.equal(data.subscription_created, false);
+	assert.equal(data.count, 2);
+	assert.equal(data.excluded_url_count, 1);
+	assert.deepEqual(
+		data.articles.map((article) => article.url),
+		["https://sectoron.net/direct/", "https://sectoron.net/secondary/"],
+	);
+	assert.ok(data.articles.every((article) => article.matched_topics.includes("semiconductors")));
+	assert.equal(data.since, "2026-11-27T01:00:00.000Z");
+	assert.equal(data.until, "2026-11-28T01:00:00.000Z");
+});
+
+test("new entrypoint failures remain explicit tool errors with no fabricated structured data", async () => {
+	const h = harness();
+	h.context.fetch = async () => new Response("source unavailable", { status: 503 });
+	for (const name of ["open_news_home", "get_market_briefing", "get_latest_news"]) {
+		const result = await h.tools.get(name).callback({});
+		assert.equal(result.isError, true);
+		assert.equal(result.structuredContent, undefined);
+		assert.match(result.content[0].text, /503/);
+	}
+	const invalid = await h.tools.get("get_market_briefing").callback({ limit: 100 });
+	assert.equal(invalid.isError, true);
+	assert.equal(invalid.structuredContent, undefined);
+});
+
+test("the app route serves its bundled UI with bounded browser capabilities and keeps MCP routes intact", async () => {
+	const h = harness();
+	for (const path of ["/app", "/app/"]) {
+		const response = await h.request(path);
+		assert.equal(response.status, 200);
+		assert.match(response.headers.get("content-type"), /^text\/html/);
+		assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+		assert.match(response.headers.get("content-security-policy"), /connect-src 'self'/);
+		assert.match(response.headers.get("content-security-policy"), /frame-ancestors 'none'/);
+		assert.equal(await response.text(), h.appHtml);
+	}
+	const head = await h.request("/app", { method: "HEAD" });
+	assert.equal(head.status, 200);
+	assert.match(head.headers.get("content-type"), /^text\/html/);
+	assert.equal(await head.text(), "");
+	const unsupported = await h.request("/app", { method: "POST" });
+	assert.equal(unsupported.status, 405);
+	assert.equal(unsupported.headers.get("allow"), "GET, HEAD");
+	const challenge = await h.request("/.well-known/openai-apps-challenge");
+	assert.equal(challenge.status, 200);
+	assert.match(challenge.headers.get("content-type"), /^text\/plain/);
+	assert.equal(challenge.headers.get("cache-control"), "no-store");
+	assert.ok((await challenge.text()).length > 0);
+	assert.equal(await (await h.request("/mcp")).text(), "MCP handler reached");
+});
+
+const apiInit = (name, args = {}, headers = {}) => ({
+	method: "POST",
+	headers: { "content-type": "application/json; charset=utf-8", ...headers },
+	body: JSON.stringify({ name, arguments: args }),
+});
+
+test("same-origin app actions return the real validated tool result and close their temporary server", async () => {
+	const h = harness();
+	h.context.fetch = async () => new Response(uiMarketFeed());
+	for (const [name, args, origin] of [
+		["open_news_home", {}, "https://sectoron-mcp.example"],
+		["get_market_briefing", { limit: 1 }, undefined],
+		["get_latest_news", { limit: 1 }, "https://sectoron-mcp.example"],
+		["search_news_by_ticker", { ticker: "NVDA", limit: 1 }, undefined],
+		["search_news_by_company", { company: "NVIDIA" }, undefined],
+		["search_news_by_sector", { sector: "반도체" }, undefined],
+		["preview_daily_topic_digest", {}, undefined],
+	]) {
+		const closed = h.lifecycle.closed;
+		const response = await h.request(
+			"/api/news",
+			apiInit(name, args, origin ? { origin } : {}),
+		);
+		assert.equal(response.status, 200, name);
+		assert.match(response.headers.get("content-type"), /^application\/json/, name);
+		assert.equal(response.headers.get("cache-control"), "no-store", name);
+		assert.equal(response.headers.get("x-content-type-options"), "nosniff", name);
+		assert.equal(response.headers.get("access-control-allow-origin"), null, name);
+		const result = await response.json();
+		assert.notEqual(result.isError, true, name);
+		assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text), name);
+		assert.equal(
+			h.tools.get(name).options.outputSchema.safeParse(result.structuredContent).success,
+			true,
+			name,
+		);
+		assert.equal(h.lifecycle.closed, closed + 1, name);
+	}
+	const html = fs.readFileSync("tests/fixtures/sectoron-article.html", "utf8");
+	h.context.fetch = async () => new Response(html, { headers: { "content-type": "text/html" } });
+	const response = await h.request(
+		"/api/news",
+		apiInit("get_article_detail", { url: "https://sectoron.net/article/" }),
+	);
+	const detail = await response.json();
+	assert.equal(response.status, 200);
+	assert.equal(detail.structuredContent.summary_type, "extractive_original_text");
+	assert.equal(detail.structuredContent.ai_interpretation, null);
+	assert.equal(h.lifecycle.created, h.lifecycle.closed + 1);
+});
+
+test("the app API rejects cross-origin requests, unsupported methods and invalid envelopes before fetching", async () => {
+	const h = harness();
+	h.context.fetch = () => {
+		throw new Error("Rejected requests must not fetch");
+	};
+	const cases = [
+		[apiInit("open_news_home", {}, { origin: "https://attacker.example" }), 403],
+		[apiInit("open_news_home", {}, { origin: "null" }), 403],
+		[apiInit("open_news_home", {}, { "sec-fetch-site": "cross-site" }), 403],
+		[{ method: "GET" }, 405],
+		[{ method: "OPTIONS" }, 405],
+		[apiInit("open_news_home", {}, { "content-type": "text/plain" }), 415],
+		[{ method: "POST", headers: { "content-type": "application/json" } }, 400],
+		[{ ...apiInit("open_news_home"), body: "not json" }, 400],
+		[apiInit("test_rss_connection"), 400],
+		[apiInit("publish_article"), 400],
+		[{ ...apiInit("open_news_home"), body: '{"name":"open_news_home","arguments":[]}' }, 400],
+		[{ ...apiInit("open_news_home"), body: '{"name":"open_news_home","admin":true}' }, 400],
+	];
+	for (const [init, status] of cases) {
+		const response = await h.request("/api/news", init);
+		assert.equal(response.status, status);
+		const data = await response.json();
+		assert.equal(data.isError, true);
+		assert.equal(data.structuredContent, undefined);
+		assert.equal(response.headers.get("access-control-allow-origin"), null);
+	}
+	assert.equal(h.lifecycle.created, 1);
+	assert.equal(h.lifecycle.closed, 0);
+});
+
+test("the app API enforces its 8192-byte limit for declared, streamed and multibyte bodies", async () => {
+	const h = harness();
+	let fetches = 0;
+	h.context.fetch = async () => {
+		fetches++;
+		return new Response(uiMarketFeed());
+	};
+	const init = apiInit("open_news_home");
+	const exact = init.body.padEnd(8192, " ");
+	const accepted = await h.request("/api/news", { ...init, body: exact });
+	assert.equal(accepted.status, 200);
+	assert.notEqual((await accepted.json()).isError, true);
+	assert.equal(fetches, 1);
+	const declared = await h.request("/api/news", {
+		...init,
+		headers: { ...init.headers, "content-length": "8193" },
+	});
+	assert.equal(declared.status, 413);
+	const over = await h.request("/api/news", { ...init, body: `${exact} ` });
+	assert.equal(over.status, 413);
+	let cancelled = false;
+	const streamed = new ReadableStream({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode(exact.slice(0, 4000)));
+			controller.enqueue(new TextEncoder().encode(`${exact.slice(4000)} `));
+		},
+		cancel() {
+			cancelled = true;
+		},
+	});
+	const streamResponse = await h.request("/api/news", {
+		...init,
+		body: streamed,
+		duplex: "half",
+	});
+	assert.equal(streamResponse.status, 413);
+	assert.equal(cancelled, true);
+	const multibyte = apiInit("search_news_by_company", { company: "가".repeat(2750) });
+	assert.ok(multibyte.body.length < 8192);
+	assert.ok(new TextEncoder().encode(multibyte.body).byteLength > 8192);
+	assert.equal((await h.request("/api/news", multibyte)).status, 413);
+	assert.equal(fetches, 1);
+	assert.equal(h.lifecycle.closed, 1);
+});
+
+test("app actions retain source and validation errors as errors and close their server", async () => {
+	const h = harness();
+	let fetches = 0;
+	h.context.fetch = async () => {
+		fetches++;
+		return new Response("unavailable", { status: 503 });
+	};
+	const response = await h.request("/api/news", apiInit("open_news_home"));
+	assert.equal(response.status, 200);
+	const failed = await response.json();
+	assert.equal(failed.isError, true);
+	assert.equal(failed.structuredContent, undefined);
+	assert.match(failed.content[0].text, /503/);
+	for (const [name, args] of [
+		["get_market_briefing", { limit: 100 }],
+		["get_article_detail", { url: "https://attacker.example/article" }],
+	]) {
+		const invalid = await (await h.request("/api/news", apiInit(name, args))).json();
+		assert.equal(invalid.isError, true);
+		assert.equal(invalid.structuredContent, undefined);
+	}
+	assert.equal(fetches, 1);
+	assert.equal(h.lifecycle.closed, 3);
 });
