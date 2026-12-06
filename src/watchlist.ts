@@ -109,7 +109,7 @@ function add(d: string, n: number) {
 async function fixedPocketRead(month: string) {
 	const signal = AbortSignal.timeout(5000);
 	const res = await fetch(POCKET + "/api/calendar/v1?month=" + month, {
-		redirect: "error",
+		redirect: "manual",
 		signal,
 		headers: { accept: "application/json" },
 	});

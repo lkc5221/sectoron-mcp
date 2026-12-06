@@ -876,7 +876,7 @@ test("watchlist bridges RSS and live Pocket by JST month without sending company
 		assert.equal(u.origin,"https://pocket.sectoron.net");
 		assert.equal(u.pathname,"/api/calendar/v1");
 		assert.deepEqual([...u.searchParams.keys()],["month"]);
-		assert.equal(init.redirect,"error");
+		assert.equal(init.redirect,"manual");
 		const month=u.searchParams.get("month");months.push(month);
 		return Response.json({version:1,month,timeZone:"Asia/Tokyo",checkedAt:"2026-11-28",
 			coverage:{from:"2026-11-01",to:"2026-12-31"}, events:month==="2026-12"?[
