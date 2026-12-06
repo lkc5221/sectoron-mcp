@@ -1,5 +1,17 @@
 // Add aliases and tickers here to extend company-name resolution.
 export const COMPANIES = [
+	{
+		name: "Anthropic",
+		aliases: ["Anthropic", "앤트로픽", "엔트로픽", "アンソロピック"],
+		tickers: [],
+	},
+	{
+		name: "SpaceX",
+		aliases: ["SpaceX", "Space X", "스페이스엑스", "スペースX", "スペースエックス"],
+		tickers: [],
+	},
+	{ name: "Broadcom", aliases: ["Broadcom", "브로드컴", "ブロードコム"], tickers: ["AVGO"] },
+	{ name: "Adobe", aliases: ["Adobe", "어도비", "アドビ"], tickers: ["ADBE"] },
 	{ name: "NVIDIA", aliases: ["NVIDIA", "엔비디아", "エヌビディア"], tickers: ["NVDA"] },
 	{ name: "AMD", aliases: ["AMD", "Advanced Micro Devices"], tickers: ["AMD"] },
 	{ name: "Tesla", aliases: ["Tesla", "테슬라", "テスラ"], tickers: ["TSLA"] },

@@ -136,3 +136,8 @@ h1, h2, h3, p { margin: 0; }
 @media (min-width: 760px) { .article-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } .article:first-child { grid-column: 1 / -1; } .article:first-child h3 { font-size: 17px; } .search { max-width: 610px; } }
 @media (max-width: 500px) { .shell { --side-padding: 14px; } .header { margin-bottom: 18px; gap: 8px; } .brand-image { width: 42px; height: 42px; border-radius: 10px; } .brand-name { font-size: 17px; } .brand-kicker { font-size: 8px; letter-spacing: .8px; } .locale > .icon { display: none; } .locale select { max-width: 78px; font-size: 11px; } .tab { font-size: 12px; gap: 5px; } .tab .icon { width: 16px; height: 16px; } .sector { padding-inline: 10px; font-size: 11px; } .sectors { gap: 6px; } .tickers { gap: 6px; } .ticker { min-width: 50px; padding-inline: 10px; min-height: 40px; } .market-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .index-card.featured { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto; column-gap: 10px; align-items: center; padding: 17px; } .index-card.featured .index-label { grid-column: 1 / -1; } .index-card.featured .index-value { font-size: 31px; margin: 7px 0 0; } .index-card.featured .index-change { font-size: 18px; margin-top: 5px; } .article { padding: 16px; } .article h3 { font-size: 14px; } .article-summary { font-size: 11px; } .detail-panel { padding: 18px; } .detail-panel h2 { font-size: 18px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; } }
+
+.watch-schedule { padding-block: 0.75rem; }
+.watch-events { padding-inline-start: 1.25rem; }
+.watch-events li + li { margin-block-start: 0.35rem; }
+.watch-action { margin-block-start: 0.2rem; }

@@ -179,3 +179,17 @@ script in `tests/ui-browser-smoke.cjs` additionally needs Playwright/Chromium.
 Changing the public plugin directory icon requires the matching plugin release
 package and an authorized session in the OpenAI plugin management portal; a
 Worker deployment updates the service and embedded UI only.
+
+## Watchlist briefing
+
+`get_watchlist_briefing` accepts one to five public company names or tickers, an
+optional prior-check timestamp (`since`), and `period` (`next` or `this_week`).
+Try: 「NVDAとAVGOのニュースと、今週の発表予定を日本時間で」.
+It returns up to three relevant recent RSS articles and dates from SECTORON
+Pocket's public month feed. Only the month is sent to Pocket; company matching
+is performed inside the Worker. Selected company earnings and major scheduled
+macro releases are included; a date with no Pocket coverage is not reported
+as a day with no events. The embedded and standalone news views share the
+same read-only tool. No holdings, accounts, notifications, or watchlist
+persistence are used. News matches are source articles, not price predictions
+or claims about what an individual has already read.
