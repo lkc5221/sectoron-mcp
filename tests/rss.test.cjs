@@ -29,6 +29,8 @@ function harness() {
 	vm.runInNewContext(transpile(fs.readFileSync("src/market.ts", "utf8")), marketModule);
 	const uiContract = { exports: {}, require };
 	vm.runInNewContext(transpile(fs.readFileSync("src/ui-contract.ts", "utf8")), uiContract);
+	const watchModule = { exports: {}, require: name => name === "./search" ? searchModule.exports : require(name), URL, Date:TestDate, AbortSignal, TextDecoder, fetch: (...args) => context.fetch(...args) };
+	vm.runInNewContext(transpile(fs.readFileSync("src/watchlist.ts", "utf8")), watchModule);
 	const appHtml = fs.readFileSync("src/generated/news-app.html", "utf8");
 	const item = (id, title, summary, tags, date = "Fri, 30 Oct 2026 00:00:00 GMT") =>
 		`<item><title>${title}</title><description><![CDATA[${summary}]]></description><link>https://example.com/${id}</link><guid>https://example.com/?p=${id}</guid><pubDate>${date}</pubDate>${tags.map((tag) => `<category domain="ticker"><![CDATA[${tag}]]></category>`).join("")}</item>`;
@@ -45,6 +47,10 @@ function harness() {
 		item(10, "Apple update", "Other", ["AAPL"]),
 		item(11, "Microsoft update", "Other", ["MSFT"]),
 		item(12, "Silicon Motion update", "Other", ["SIMO"]),
+		item(13, "Anthropic product update", "Other", []),
+		item(14, "SpaceX launch plan", "Other", []),
+		item(15, "Broadcom update", "Other", ["AVGO"]),
+		item(16, "Adobe update", "Other", ["ADBE"]),
 	].join("")}</channel></rss>`;
 	const context = {
 		exports: {},
@@ -68,6 +74,7 @@ function harness() {
 		require: (name) => {
 			if (name === "./article") return articleContext.exports;
 			if (name === "./search") return searchModule.exports;
+			if (name === "./watchlist") return watchModule.exports;
 			if (name === "./market") return marketModule.exports;
 			if (name === "./ui-contract") return uiContract.exports;
 			if (name === "./generated/news-app.html") return { __esModule: true, default: appHtml };
@@ -857,4 +864,46 @@ test("app actions retain source and validation errors as errors and close their 
 	}
 	assert.equal(fetches, 1);
 	assert.equal(h.lifecycle.closed, 3);
+});
+
+test("watchlist bridges RSS and live Pocket by JST month without sending company names upstream", async () => {
+	const h=harness();
+	const fetchRSS=h.context.fetch;
+	const months=[];
+	h.context.fetch=async (url,init)=>{
+		if(url==="https://sectoron.net/feed/")return fetchRSS(url);
+		const u=new URL(url);
+		assert.equal(u.origin,"https://pocket.sectoron.net");
+		assert.equal(u.pathname,"/api/calendar/v1");
+		assert.deepEqual([...u.searchParams.keys()],["month"]);
+		assert.equal(init.redirect,"manual");
+		const month=u.searchParams.get("month");months.push(month);
+		return Response.json({version:1,month,timeZone:"Asia/Tokyo",checkedAt:"2026-11-28",
+			coverage:{from:"2026-11-01",to:"2026-12-31"}, events:month==="2026-12"?[
+				{id:"avgo",kind:"earnings",day:"2026-12-02",usDate:"2026-12-01",ticker:"AVGO",title:"AVGO 決算発表",time:"米国引け後",at:null},
+				{id:"cpi",kind:"macro",day:"2026-12-03",usDate:"2026-12-03",ticker:null,title:"米CPI",time:"22:30",at:"2026-12-03T08:30:00-05:00"},
+				{id:"other",kind:"earnings",day:"2026-12-01",usDate:"2026-12-01",ticker:"OTHER",title:"OTHER",time:"時刻未定"},
+			]:[]});
+	};
+	const {data,raw}=await h.call("get_watchlist_briefing",{companies:["ブロードコム","앤트로픽","NVDA"]});
+	assert.equal(data.view,"watchlist");
+	assert.equal(data.news_status,"available");
+	assert.deepEqual(data.articles.map(x=>x.id).sort(),[1,13,15]);
+	assert.deepEqual(months.sort(),["2026-11","2026-12"]);
+	assert.equal(data.calendar.status,"available");
+	assert.deepEqual(data.calendar.events.map(x=>[x.id,x.day,x.time]),[["avgo","2026-12-02","米国引け後"]]);
+	assert.deepEqual(JSON.parse(JSON.stringify(raw.structuredContent)),data);
+	const since=await h.call("get_watchlist_briefing",{companies:["NVDA"],since:"2026-11-01T00:00:00Z"});
+	assert.equal(since.data.count,0);
+	const web=await h.request("/api/news",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({name:"get_watchlist_briefing",arguments:{companies:["AVGO"]}})});
+	assert.equal(web.status,200);
+	assert.equal((await web.json()).structuredContent.calendar.events[0].id,"avgo");
+});
+
+test("Pocket outage keeps matched news and does not report no scheduled releases", async()=>{
+	const h=harness();const fetchRSS=h.context.fetch;
+	h.context.fetch=(url)=>url==="https://sectoron.net/feed/"?fetchRSS(url):Promise.resolve(new Response(null,{status:502}));
+	const {data}=await h.call("get_watchlist_briefing",{companies:["Anthropic"],period:"this_week"});
+	assert.equal(data.calendar.status,"unavailable");
+	assert.equal(data.articles[0].id,13);
 });

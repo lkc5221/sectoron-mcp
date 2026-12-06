@@ -75,6 +75,9 @@ export function validMarket(snapshot) {
 }
 
 export function queryForPayload(data, input) {
+  if (data?.view === "watchlist" && Array.isArray(data.watch_query?.companies)) {
+    return { name:"get_watchlist_briefing", arguments:data.watch_query };
+  }
   const args = { ...(data?.query_arguments ?? {}), ...(input ?? {}) };
   const isDigest = data?.view === "digest" || Array.isArray(args.topics);
   const limit = Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 10 ? args.limit : isDigest ? 10 : 5;

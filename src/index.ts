@@ -8,6 +8,7 @@ import {
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { extractMarketSnapshot } from "./market";
+import { watchInput, watchTargets, watchArticles, watchSchedule } from "./watchlist";
 import newsAppHtml from "./generated/news-app.html";
 import {
 	NEWS_UI_URI,
@@ -477,9 +478,19 @@ function createServer(registry?: Map<string, NewsHandler>) {
 						? undefined
 						: COMPANIES.map((entry) => entry.name),
 				},
-				resolved ? (article) => matchesTicker(article.tags, resolved.tickers) : undefined,
+				resolved
+					? (article) =>
+							resolved.tickers.length
+								? matchesTicker(article.tags, resolved.tickers)
+								: matchesSector({ ...article, summary: "" }, resolved.aliases)
+					: undefined,
 				limit,
-				resolved ? (article) => tickerRelevance(article, resolved.tickers) : undefined,
+				resolved
+					? (article) =>
+							resolved.tickers.length
+								? tickerRelevance(article, resolved.tickers)
+								: sectorRelevance(article, resolved.aliases)
+					: undefined,
 			);
 		},
 	);
@@ -518,6 +529,40 @@ function createServer(registry?: Map<string, NewsHandler>) {
 				limit,
 				resolved ? (article) => sectorRelevance(article, resolved.keywords) : undefined,
 			);
+		},
+	);
+
+	registerTool(
+		"get_watchlist_briefing",
+		{
+			description:
+				"Read-only briefing: use for 最近何が変わった？, 今週の決算予定, 관심 종목에 뭐가 바뀌었어, or what's new for my watchlist. Give up to five ticker/company names, not account details. Returns at most three relevant recent SECTORON RSS articles and actual Pocket calendar dates in JST (next one, or this week's matches including major macro events). Without a user-provided since, describe results as recent, not new since their previous visit. No saving, notifications, predictions, advice, or trading.",
+			annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+			inputSchema: watchInput,
+		},
+		async ({ companies, period, since }) => {
+			const targets = watchTargets(companies);
+			const [news, calendar] = await Promise.all([
+				fetchRSS()
+					.then((xml) =>
+						watchArticles(parseRSS(xml, Number.POSITIVE_INFINITY), targets, since),
+					)
+					.catch(() => null),
+				watchSchedule(targets, period),
+			]);
+			const articles = news ?? [];
+			const data = {
+				source: "SECTORON",
+				site_guidance: SITE_GUIDANCE,
+				search_scope: SEARCH_SCOPE,
+				view: "watchlist",
+				articles,
+				count: articles.length,
+				news_status: news ? "available" : "unavailable",
+				calendar,
+				watch_query: { companies, period, since },
+			};
+			return { content: [{ type: "text", text: JSON.stringify(data) }] };
 		},
 	);
 
@@ -760,6 +805,7 @@ const webToolRequestSchema = z
 			"search_news_by_sector",
 			"get_article_detail",
 			"preview_daily_topic_digest",
+			"get_watchlist_briefing",
 		]),
 		arguments: z.record(z.string(), z.unknown()).default({}),
 	})

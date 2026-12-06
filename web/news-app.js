@@ -17,6 +17,9 @@ const messages = {
     latest: "Latest news", market: "Market briefing", explore: "Explore sectors", search: "Search company or ticker", searchHint: "NVIDIA, AMD, ALAB…", searchGo: "Search", sectors: "Choose a sector", tickers: "Semiconductor stocks", refresh: "Refresh", results: "Recent articles", resultsCount: "articles", original: "Japanese original", sourceExcerpt: "Source excerpt", read: "Read highlights", open: "Open article", back: "Back to articles", more: "Show up to 10 articles", less: "Show 5 articles", feed: "Recent RSS articles only · Not a full archive search", time: "Publication times JST", home: "Visit SECTORON", loading: "Loading articles", connecting: "Connecting the news view", error: "We couldn't load the articles. Please try again shortly.", previous: "The previous results remain below.", retry: "Try again", empty: "No matching articles in the recent RSS feed", emptyBody: "Choose another stock or sector. Older articles outside the feed are not included.", unsupported: "Search buttons could not connect in this view. Ask for a company or sector in the conversation, or open the original SECTORON articles.", welcome: "Choose what to explore", welcomeBody: "Use the sector and ticker buttons to keep exploring related news.", indexTitle: "Market figures from the article", indexMissing: "No closing values with a confirmed trading date were available in the recent market briefing.", tradeDate: "US trading date", close: "close", prevClose: "Change vs. previous trading close", articleBasis: "Values published by SECTORON · Not live quotes", source: "Source article", dateUnknown: "Publication time unavailable", copied: "Please use the original article link to open the page.", detailNote: "The following are excerpts from SECTORON's original Japanese article.", noDetail: "No article sections could be extracted. Please open the original article.", semiconductor: "Semiconductors", ai_datacenters: "AI data centers", cybersecurity: "Cybersecurity", SPX: "S&P 500", SOX: "Philadelphia Semiconductor", IXIC: "Nasdaq Composite", DJI: "Dow Jones", RUT: "Russell 2000", newsType: "News", briefingType: "Market", analysisType: "Company analysis", columnType: "Column", reportType: "Report", language: "Display language", relatedTickers: "Related stock news", limited: "Up to 10 search results are shown", noQuote: "No index data",
   },
 };
+Object.assign(messages.ja,{watch:"銘柄ニュース＋予定",watchHint:"例：NVDA, AVGO, ADBE",watchSchedule:"発表予定（日本時間）",watchEmpty:"Pocketに該当する掲載予定はありません。",watchPartial:"日付によってはまだ掲載対象外です。",watchFailed:"Pocketの予定を取得できませんでした。",watchNewsFailed:"ニュースを取得できませんでした。",watchLink:"投資カレンダーを見る"});
+Object.assign(messages.ko,{watch:"종목 뉴스·일정",watchHint:"예: NVDA, AVGO, ADBE",watchSchedule:"발표 일정 (일본시간)",watchEmpty:"포켓에 게시된 해당 일정이 없어요.",watchPartial:"아직 포켓에 등록되지 않은 날짜가 있어요.",watchFailed:"포켓 일정을 불러오지 못했어요.",watchNewsFailed:"뉴스를 불러오지 못했어요.",watchLink:"투자 캘린더 보기"});
+Object.assign(messages.en,{watch:"Watchlist news & dates",watchHint:"e.g. NVDA, AVGO, ADBE",watchSchedule:"Upcoming dates (Japan time)",watchEmpty:"No matching dates in Pocket's published coverage.",watchPartial:"Pocket does not yet cover every date in this period.",watchFailed:"Could not load the Pocket calendar.",watchNewsFailed:"Could not load recent news.",watchLink:"Open investment calendar"});
 const presetTickers = ["NVDA", "AMD", "ALAB", "AVGO", "MU", "TSM", "KLAC", "ASML"];
 const localeKey = value => /^ko/i.test(value ?? "") ? "ko" : /^ja/i.test(value ?? "") ? "ja" : "en";
 const initialLocale = new URLSearchParams(location.search).get("locale") || navigator.language || "ja";
@@ -75,7 +78,7 @@ function actionButton(label, className, query, iconName) {
   return node;
 }
 function link(label, href, className, iconName) {
-  const validated = sourceUrl(href);
+  const validated = sourceUrl(href) ?? pocketCalendarUrl(href);
   if (!validated) return element("span", className, label);
   const node = element("a", className, label);
   node.href = validated; node.target = "_blank"; node.rel = "noopener noreferrer";
@@ -93,6 +96,10 @@ function link(label, href, className, iconName) {
   });
   return node;
 }
+function pocketCalendarUrl(value) {
+  try { const u=new URL(value); return u.origin==="https://pocket.sectoron.net" && !u.username && !u.password && u.pathname==="/calendar" ? u.href : null; }
+  catch { return null; }
+}
 function formatDate(value) {
   const date = new Date(value);
   if (!value || !Number.isFinite(date.getTime())) return text("dateUnknown");
@@ -101,6 +108,7 @@ function formatDate(value) {
 function sectorLabel(name) { return text(name === "semiconductors" ? "semiconductor" : name); }
 function activeQuery() { return state.pending && state.busy ? state.pending : state.query; }
 function viewName(query = state.query) {
+  if (query.name === "get_watchlist_briefing") return query.arguments.companies.join(" · ") + " · " + text("watch");
   if (query.name === "search_news_by_ticker") return `${query.arguments.ticker} · ${text("results")}`;
   if (query.name === "search_news_by_company") return `${query.arguments.company} · ${text("results")}`;
   if (query.name === "search_news_by_sector") {
@@ -149,6 +157,12 @@ function renderNavigation(shell) {
     runQuery(ticker ? { name: "search_news_by_ticker", arguments: { ticker: value.toUpperCase(), limit: 5 } } : { name: "search_news_by_company", arguments: { company: value, limit: 5 } });
   });
   form.append(icon("search"), input, submit); shell.append(form);
+  const watch = button(text("watch"), "load-more watch-action", () => {
+    const companies = input.value.split(/[,、，]+/).map(s=>s.trim()).filter(Boolean).slice(0,5);
+    if (!companies.length || companies.some(s=>s.length>60)) { input.placeholder=text("watchHint"); input.focus(); return; }
+    runQuery({name:"get_watchlist_briefing",arguments:{companies,period:companies.length>1?"this_week":"next"}});
+  });
+  watch.disabled = !isReady(); watch.title = text("watchHint"); shell.append(watch);
   const explorePanel = element("section", "explore"); explorePanel.setAttribute("aria-label", text("explore")); explorePanel.append(element("p", "section-eyebrow", text("sectors")));
   const sectors = element("div", "sectors");
   for (const sector of SECTORS) {
@@ -198,6 +212,23 @@ function renderArticle(article) {
   actions.append(tags, actionButton(text("read"), "read-button", { name: "get_article_detail", arguments: { url: article.url } }, "arrow")); card.append(actions);
   return card;
 }
+function renderWatchCalendar(shell) {
+  if(state.data?.view!=="watchlist"||!state.data.calendar)return;
+  const cal=state.data.calendar,section=element("section","results watch-schedule");
+  section.append(element("h2","",text("watchSchedule")));
+  if(cal.status==="unavailable")section.append(element("p","market-note",text("watchFailed")));
+  else {
+    if(cal.status==="partial")section.append(element("p","market-note",text("watchPartial")));
+    if(!cal.events?.length)section.append(element("p","market-note",text("watchEmpty")));
+    else {
+      const ul=element("ul","watch-events");
+      for(const event of cal.events.slice(0,10))ul.append(element("li","",event.day+" · "+event.time+(/^\d{2}:\d{2}$/.test(event.time)?" JST":"")+" · "+event.title));
+      section.append(ul);
+    }
+  }
+  if(pocketCalendarUrl(cal.url))section.append(link(text("watchLink"),cal.url,"load-more"));
+  shell.append(section);
+}
 function renderResults(shell) {
   const section = element("section", "results"); section.setAttribute("aria-busy", String(state.busy));
   const heading = element("div", "section-heading"); const title = element("div");
@@ -211,6 +242,8 @@ function renderResults(shell) {
     for (let i = 0; i < 3; i++) { const skeleton = element("div", "skeleton"); skeleton.setAttribute("aria-hidden", "true"); list.append(skeleton); }
   } else if (!state.data) {
     const welcome = element("div", "empty"); welcome.append(icon("news"), element("h3", "", text("welcome")), element("p", "", text("welcomeBody"))); section.append(welcome);
+  } else if (state.data?.news_status === "unavailable") {
+    section.append(element("p", "market-note", text("watchNewsFailed")));
   } else if (!articles.length) {
     const empty = element("div", "empty"); empty.append(icon("search"), element("h3", "", text("empty")), element("p", "", text("emptyBody")), actionButton(text("latest"), "load-more", { name: "get_latest_news", arguments: { limit: 5 } })); section.append(empty);
   } else for (const article of articles) list.append(renderArticle(article));
@@ -260,7 +293,7 @@ function render() {
   if (state.busy || state.bridge === "connecting") {
     const progress = element("div"); progress.setAttribute("role", "status"); progress.append(element("div", "loading-bar"), element("p", "loading-label", text(state.bridge === "connecting" ? "connecting" : "loading"))); shell.append(progress);
   }
-  if (state.detail) renderDetail(shell); else { renderMarket(shell); renderResults(shell); }
+  if (state.detail) renderDetail(shell); else { renderMarket(shell); renderWatchCalendar(shell); renderResults(shell); }
   const footer = element("footer", "footer"); const notes = element("div"); notes.append(element("p", "", text("feed")), element("p", "", text("time"))); footer.append(notes, link(text("home"), "https://sectoron.net/", "quiet-link", "external")); shell.append(footer);
   root.replaceChildren(shell);
   if (state.bridge === "classic" && typeof window.openai?.notifyIntrinsicHeight === "function") requestAnimationFrame(() => { try { window.openai.notifyIntrinsicHeight(document.documentElement.scrollHeight); } catch { /* optional host sizing */ } });

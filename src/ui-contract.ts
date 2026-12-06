@@ -43,8 +43,38 @@ export const newsOutputSchema = z.object({
 	count: z.number().int().nonnegative(),
 	articles: z.array(articleSchema),
 	website: z.string().optional(),
-	view: z.enum(["home", "market", "latest", "search", "digest"]).optional(),
+	view: z.enum(["home", "market", "latest", "search", "digest", "watchlist"]).optional(),
 	market_snapshot: marketSnapshotSchema.optional(),
+	news_status: z.enum(["available", "unavailable"]).optional(),
+	watch_query: z
+		.object({
+			companies: z.array(z.string()),
+			period: z.enum(["next", "this_week"]),
+			since: z.string().optional(),
+		})
+		.optional(),
+	calendar: z
+		.object({
+			status: z.enum(["available", "partial", "unavailable"]),
+			from: z.string(),
+			to: z.string(),
+			time_zone: z.literal("Asia/Tokyo"),
+			coverage_days: z.array(z.string()),
+			url: z.string(),
+			matching_events: z.number(),
+			events: z.array(
+				z.object({
+					id: z.string(),
+					kind: z.enum(["earnings", "macro"]),
+					day: z.string(),
+					usDate: z.string(),
+					ticker: z.string().nullable(),
+					title: z.string(),
+					time: z.string(),
+				}),
+			),
+		})
+		.optional(),
 	retrieved_at: z.string().optional(),
 	ticker: z.string().optional(),
 	company: z.string().optional(),
@@ -116,7 +146,7 @@ export const newsResourceMeta = {
 	"openai/widgetCSP": {
 		connect_domains: [],
 		resource_domains: [],
-		redirect_domains: ["https://sectoron.net"],
+		redirect_domains: ["https://sectoron.net", "https://pocket.sectoron.net"],
 	},
 	"openai/ui": { availableDisplayModes: ["inline", "fullscreen"] },
 };
